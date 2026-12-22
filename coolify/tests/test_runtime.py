@@ -242,7 +242,7 @@ class ComposeTests(unittest.TestCase):
         # An override for a service that upstream drops makes Compose reject the
         # project, and Coolify's upgrade then stops for good.
         override = (PACKAGE / 'docker-compose.custom.yml').read_text()
-        self.assertEqual(re.findall(r'^  (\w+):$', override, re.MULTILINE), ['coolify'])
+        self.assertEqual(re.findall(r'^  (\S+):', override, re.MULTILINE), ['coolify'])
 
     def test_image_caches_every_image_that_first_boot_starts(self):
         services = {**self.coolify_services(), **self.compose_config('proxy.yaml')['services']}
