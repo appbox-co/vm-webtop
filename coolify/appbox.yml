@@ -3,18 +3,32 @@
 app:
   display_name: Coolify VPS
   publisher: Coollabs
+  short_description: Deploy web apps and databases from Git with Coolify, on your own Ubuntu VPS
   description: |
-    ## Deploy applications on your own VPS
+    Coolify is an open-source platform for running your own web apps, databases and services. This app gives you Coolify on its own Ubuntu 26.04 virtual machine, already installed and with your administrator account created.
 
-    Coolify manages application deployments, databases and services inside an Ubuntu 26.04 virtual machine.
+    ## Features
 
-    ### Getting started
+    - Deploy from public or private Git repositories, including GitHub, GitLab, Gitea and Forgejo
+    - Deploy a Dockerfile, a Docker Compose file or an image from a registry
+    - Add databases such as PostgreSQL, MySQL, MariaDB, MongoDB and Redis
+    - Give each app its own HTTPS address, on your Appbox domain or a domain you own
+    - Read deployment logs and open a terminal from your browser
+    - Connect over SSH and use sudo for full root access
 
-    Sign in with the administrator email and password chosen during installation. Add each project hostname to this VM in Appbox and configure the same hostname in Coolify.
+    ## Ideal for
 
-    ### Updates and backups
+    - Developers who want to deploy from Git without setting up a server
+    - Running several web apps and their databases from one dashboard
+    - Moving projects from a hosted platform such as Heroku or Railway to a server you control
 
-    This admin-only preview uses Coolify 4.3.23. Automatic updates are disabled while the package is tested. Back up the VM and `/data/coolify` before making changes.
+    ## Good to know
+
+    Sign in with the email and password you choose during installation. The same password works for SSH, with the username `appbox`.
+
+    To put an app on its own hostname, add the hostname to your Coolify VPS in Appbox, then set it on the app in Coolify. [Coolify web app deployment](https://www.appbox.co/docs/apps/coolify-deploying-web-apps) has the steps. Visitors reach your apps over HTTP and HTTPS. Other ports, such as a database port, are closed to the internet by default.
+
+    Coolify updates itself. To choose the time yourself, turn off **Automatic updates** in Coolify's settings and update from its dashboard. You look after the VPS and its backups. Coolify can send scheduled database backups to S3-compatible storage.
   admin_only: true
   categories: [16, 27, 29]
   type: vm
