@@ -4,10 +4,12 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -231,13 +233,37 @@ class ComposeTests(unittest.TestCase):
         self.assertIn('/up', ' '.join(coolify['healthcheck']['test']))
         self.assertIn('/appbox-provision.php', [volume['target'] for volume in coolify['volumes']])
         self.assertIn('/var/www/html/.env', [volume['target'] for volume in coolify['volumes']])
+        self.assertEqual(coolify['healthcheck']['retries'], 60)
         for name in ('coolify', 'postgres', 'redis'):
-            self.assertEqual(services[name]['healthcheck']['retries'], 60)
             # Later boots rely on Docker starting these containers.
             self.assertEqual(services[name]['restart'], 'always')
 
-    def test_every_version_reference_matches(self):
-        self.assertIn('coollabsio/coolify:' + runtime.VERSION, (PACKAGE / 'install.sh').read_text())
+    def test_upgrade_survives_a_renamed_upstream_service(self):
+        # An override for a service that upstream drops makes Compose reject the
+        # project, and Coolify's upgrade then stops for good.
+        override = (PACKAGE / 'docker-compose.custom.yml').read_text()
+        self.assertEqual(re.findall(r'^  (\w+):$', override, re.MULTILINE), ['coolify'])
+
+    def test_image_caches_every_image_that_first_boot_starts(self):
+        services = {**self.coolify_services(), **self.compose_config('proxy.yaml')['services']}
+        used = {service['image'].removeprefix('docker.io/') for service in services.values()}
+        with patch.object(sys, 'path', [str(PACKAGE), *sys.path]):
+            build = importlib.import_module('build')
+        self.assertEqual(used, set(build.IMAGES))
+        pulled = re.search(r'for coolify_image in (.*); do', (PACKAGE / 'install.sh').read_text())[1].split()
+        self.assertEqual(used, set(pulled))
+
+    def test_first_start_matches_the_files_and_project_of_an_upgrade(self):
+        with patch.object(runtime, 'run') as run:
+            runtime.start_containers()
+        command = run.call_args.args[0]
+        source = '/data/coolify/source/'
+        # upgrade.sh passes no project name, so Compose names it after this directory.
+        self.assertEqual(command[:4], ['docker', 'compose', '--env-file', source + '.env'])
+        self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '-f'],
+                         [source + 'docker-compose.yml', source + 'docker-compose.prod.yml',
+                          source + 'docker-compose.custom.yml'])
+        self.assertFalse({'-p', '--project-name'} & set(command))
 
     def test_proxy_preserves_tcp_tls_and_avoids_http_validation(self):
         proxy = self.compose_config('proxy.yaml')['services']['traefik']

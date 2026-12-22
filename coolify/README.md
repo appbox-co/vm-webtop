@@ -31,7 +31,7 @@ The upstream baseline is tag `v4.7.13`, commit
 `cd400c4d1364390b203de10fed508b63a067990b`. `upstream/` holds that tag's `docker-compose.yml` and
 `docker-compose.prod.yml`, unchanged. `docker-compose.custom.yml` holds the
 Appbox settings. `VERSION` in `runtime.py` sets the release; `install.sh` names
-it too, and a test compares the two. Supporting images use upstream version tags; capture their exact
+it too, and a test compares every image name across the package. Supporting images use upstream version tags; capture their exact
 registry digests in the image build record before a release. Source preparation
 alone does not verify those tags or publish a VM image.
 
@@ -115,7 +115,10 @@ Coolify's upgrade script downloads new copies of its two Compose files, adds
 `docker-compose.custom.yml` if there is one, and recreates the containers. The
 package uses the same files, order and project name, so an upgrade keeps the
 loopback port and the recovery helper. Do not go back to one Compose file of our
-own: the upgrade ignores it, and starting it again would undo the upgrade.
+own: the upgrade ignores it, and starting it again would undo the upgrade. Name
+only the `coolify` service in the override. Compose rejects the project if the
+override names a service that a later release has renamed or dropped, and Coolify
+could then never upgrade itself again.
 
 After the first setup, `runtime.py bootstrap` only copies certificates. Docker
 starts the containers at boot. The package must not run Compose or change
@@ -155,6 +158,10 @@ IPv4 address assigned to this VM exposes every port open in it. Only 22, 80 and
 443 may listen beyond loopback, before and after an upgrade. The normal Coolify
 domain routes carry WebSockets through port 443. Public database or other
 non-HTTP ports require separate Appbox mappings.
+
+`daemon.json` gives Docker the log limits and address pool that Coolify's own
+installer sets. Docker's default pool runs out after about 30 networks, and
+Coolify creates one for each project.
 
 ## Storage and recovery
 

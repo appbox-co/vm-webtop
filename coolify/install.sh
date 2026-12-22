@@ -53,13 +53,7 @@ fi
 # Coolify's installer sets the same log limits and address pool. Docker's own
 # pool runs out after about 30 networks, and Coolify creates one per project.
 install -d -m 0755 /etc/docker
-cat > /etc/docker/daemon.json <<'EOF'
-{
-  "log-driver": "json-file",
-  "log-opts": {"max-size": "10m", "max-file": "3"},
-  "default-address-pools": [{"base": "10.0.0.0/8", "size": 24}]
-}
-EOF
+install -m 0644 "$coolify_source_dir/daemon.json" /etc/docker/daemon.json
 systemctl enable docker.service
 systemctl restart docker.service
 docker compose version >/dev/null

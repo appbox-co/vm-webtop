@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from runtime import VERSION
+from build import IMAGES, VERSION
 
 # install.sh copies these into one directory.
 PACKAGE_FILES = ('runtime.py', 'provision.php', 'upstream/docker-compose.yml', 'upstream/docker-compose.prod.yml',
@@ -44,15 +44,15 @@ def main():
     base = arguments.base_receipt.parent / base_record['image']
     if base_record['normal_appbox_install_tested'] or digest(base) != base_record['image_sha256']:
         raise RuntimeError('Expected the original, checksum-verified sealed template')
-    if 'coollabsio/coolify:' + VERSION not in base_record['upstream_images']:
-        raise RuntimeError('The base template caches another Coolify version; run a full build')
+    if not set(IMAGES) <= set(base_record['upstream_images']):
+        raise RuntimeError('The base template caches other upstream images; run a full build')
     archive = arguments.archive.resolve()
     package = Path(__file__).resolve().parent
     # The dispatcher verifies the archive, extracts it and runs this Git-delivered
     # script. Check each input against that same archive before writing the image.
     import tarfile
     with tarfile.open(archive) as source:
-        for relative in (*PACKAGE_FILES, 'moduser.sh',
+        for relative in (*PACKAGE_FILES, 'daemon.json', 'moduser.sh',
                          'systemd/storage.conf', 'systemd/appbox-coolify-storage.service',
                          'systemd/fstrim.conf', 'systemd/appbox-coolify.service',
                          'systemd/callback.conf', 'tests/verify_systemd.py'):
@@ -75,6 +75,7 @@ def main():
     command += ['--chmod', '0755:/usr/local/lib/appbox-coolify/runtime.py',
                 '--chmod', '0755:/usr/local/lib/appbox-coolify/storage.py',
                 '--upload', str(package / 'moduser.sh') + ':/moduser.sh', '--chmod', '0755:/moduser.sh',
+                '--upload', str(package / 'daemon.json') + ':/etc/docker/daemon.json', '--chmod', '0644:/etc/docker/daemon.json',
                 '--upload', str(package / 'systemd/appbox-coolify-storage.service') + ':/etc/systemd/system/appbox-coolify-storage.service',
                 '--chmod', '0644:/etc/systemd/system/appbox-coolify-storage.service']
     for unit in ('docker.service', 'docker.socket', 'containerd.service'):
@@ -99,6 +100,7 @@ def main():
                        for relative in PACKAGE_FILES)
     commands += f'download /etc/systemd/system/appbox-coolify.service {checks / "setup.service"}\n'
     commands += f'download /etc/systemd/system/cylo-callback.service.d/coolify.conf {checks / "callback.conf"}\n'
+    commands += f'download /etc/docker/daemon.json {checks / "daemon.json"}\n'
     commands += f'download /etc/fstab {checks / "fstab"}\n'
     commands += f'download /etc/systemd/system/appbox-coolify-storage.service {checks / "storage.service"}\n'
     commands += f'download /etc/systemd/system/fstrim.service.d/coolify-first-boot.conf {checks / "fstrim.conf"}\n'
@@ -120,9 +122,9 @@ def main():
         if (checks / unit).read_bytes() != (package / 'systemd/storage.conf').read_bytes():
             raise RuntimeError('Saved storage dependency differs from the archive')
     for saved, relative in (('setup.service', 'systemd/appbox-coolify.service'),
-                            ('callback.conf', 'systemd/callback.conf')):
+                            ('callback.conf', 'systemd/callback.conf'), ('daemon.json', 'daemon.json')):
         if (checks / saved).read_bytes() != (package / relative).read_bytes():
-            raise RuntimeError('Saved setup/callback unit differs from the archive')
+            raise RuntimeError('Saved ' + saved + ' differs from the archive')
     fstab = (checks / 'fstab').read_text()
     root = [line.split() for line in fstab.splitlines() if line.strip() and not line.startswith('#') and line.split()[1] == '/']
     if len(root) != 1 or 'discard' in root[0][3].split(','):
