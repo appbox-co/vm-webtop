@@ -28,9 +28,6 @@ try {
             $settings = App\Models\InstanceSettings::findOrFail(0);
             $user = App\Models\User::find(0);
             if (!$user) {
-                if (empty($payload['initial'])) {
-                    throw new RuntimeException('Administrator missing after setup');
-                }
                 $email = $payload['email'] ?? '';
                 $hash = $payload['password_hash'] ?? '';
                 if (!filter_var($email, FILTER_VALIDATE_EMAIL)
@@ -47,14 +44,12 @@ try {
                 $user->save();
                 $user->teams()->syncWithoutDetaching([$team->id => ['role' => 'owner']]);
             }
-            // Existing accounts and changed passwords survive restarts and upgrades.
+            // A retried setup keeps the account that an earlier attempt created.
             if (!$user->teams()->where('teams.id', 0)->wherePivot('role', 'owner')->exists()) {
                 throw new RuntimeException('Administrator owner role missing');
             }
             $settings->is_registration_enabled = false;
-            if (!empty($payload['initial'])) {
-                $settings->is_auto_update_enabled = false;
-            }
+            $settings->is_auto_update_enabled = true;
             if (empty($settings->fqdn)) {
                 $settings->fqdn = 'https://' . $payload['domain'];
             }

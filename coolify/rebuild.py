@@ -8,6 +8,12 @@ from pathlib import Path
 import re
 import subprocess
 
+from runtime import VERSION
+
+# install.sh copies these into one directory.
+PACKAGE_FILES = ('runtime.py', 'provision.php', 'upstream/docker-compose.yml', 'upstream/docker-compose.prod.yml',
+                 'docker-compose.custom.yml', 'proxy.yaml', 'template_mounts.py', 'storage.py')
+
 
 def run(arguments, timeout=900, input_data=None):
     result = subprocess.run(arguments, input=input_data, text=True, capture_output=True, timeout=timeout)
@@ -38,14 +44,15 @@ def main():
     base = arguments.base_receipt.parent / base_record['image']
     if base_record['normal_appbox_install_tested'] or digest(base) != base_record['image_sha256']:
         raise RuntimeError('Expected the original, checksum-verified sealed template')
+    if 'coollabsio/coolify:' + VERSION not in base_record['upstream_images']:
+        raise RuntimeError('The base template caches another Coolify version; run a full build')
     archive = arguments.archive.resolve()
     package = Path(__file__).resolve().parent
     # The dispatcher verifies the archive, extracts it and runs this Git-delivered
     # script. Check each input against that same archive before writing the image.
     import tarfile
     with tarfile.open(archive) as source:
-        for relative in ('runtime.py', 'provision.php', 'compose.yaml', 'proxy.yaml',
-                         'template_mounts.py', 'storage.py', 'moduser.sh',
+        for relative in (*PACKAGE_FILES, 'moduser.sh',
                          'systemd/storage.conf', 'systemd/appbox-coolify-storage.service',
                          'systemd/fstrim.conf', 'systemd/appbox-coolify.service',
                          'systemd/callback.conf', 'tests/verify_systemd.py'):
@@ -62,9 +69,9 @@ def main():
     print('Creating a scratch overlay of the checksum-verified sealed template.', flush=True)
     run(['qemu-img', 'create', '-f', 'qcow2', '-F', 'qcow2', '-b', str(base.resolve()), str(disk)])
     command = ['sudo', '-n', 'virt-customize', '--no-network', '-a', str(disk)]
-    for relative in ('runtime.py', 'provision.php', 'compose.yaml', 'proxy.yaml', 'template_mounts.py', 'storage.py'):
-        command += ['--upload', str(package / relative) + ':/usr/local/lib/appbox-coolify/' + relative,
-                    '--chmod', '0644:/usr/local/lib/appbox-coolify/' + relative]
+    for relative in PACKAGE_FILES:
+        destination = '/usr/local/lib/appbox-coolify/' + Path(relative).name
+        command += ['--upload', str(package / relative) + ':' + destination, '--chmod', '0644:' + destination]
     command += ['--chmod', '0755:/usr/local/lib/appbox-coolify/runtime.py',
                 '--chmod', '0755:/usr/local/lib/appbox-coolify/storage.py',
                 '--upload', str(package / 'moduser.sh') + ':/moduser.sh', '--chmod', '0755:/moduser.sh',
@@ -88,8 +95,8 @@ def main():
     run(command)
     checks = work / 'checks'
     checks.mkdir(mode=0o700)
-    files = ('runtime.py', 'provision.php', 'compose.yaml', 'proxy.yaml', 'template_mounts.py', 'storage.py')
-    commands = ''.join(f'download /usr/local/lib/appbox-coolify/{relative} {checks / relative}\n' for relative in files)
+    commands = ''.join(f'download /usr/local/lib/appbox-coolify/{Path(relative).name} {checks / Path(relative).name}\n'
+                       for relative in PACKAGE_FILES)
     commands += f'download /etc/systemd/system/appbox-coolify.service {checks / "setup.service"}\n'
     commands += f'download /etc/systemd/system/cylo-callback.service.d/coolify.conf {checks / "callback.conf"}\n'
     commands += f'download /etc/fstab {checks / "fstab"}\n'
@@ -102,8 +109,8 @@ def main():
     state = run(['sudo', '-n', 'guestfish', '--ro', '--format=qcow2', '-a', str(disk), '-i'], input_data=commands)
     if state.split() != ['false', 'false', 'false', 'false', 'false', 'true']:
         raise RuntimeError('Rebuilt template contains an identity seed or initialized state')
-    for relative in files:
-        if (checks / relative).read_bytes() != (package / relative).read_bytes():
+    for relative in PACKAGE_FILES:
+        if (checks / Path(relative).name).read_bytes() != (package / relative).read_bytes():
             raise RuntimeError('Saved package file differs from the archive')
     if (checks / 'storage.service').read_bytes() != (package / 'systemd/appbox-coolify-storage.service').read_bytes():
         raise RuntimeError('Saved storage unit differs from the archive')
@@ -120,7 +127,7 @@ def main():
     root = [line.split() for line in fstab.splitlines() if line.strip() and not line.startswith('#') and line.split()[1] == '/']
     if len(root) != 1 or 'discard' in root[0][3].split(','):
         raise RuntimeError('Template root mount still enables synchronous discard')
-    image = output / f'coolify-ubuntu-26.04-4.3.23-{arguments.commit[:12]}.qcow2'
+    image = output / f'coolify-ubuntu-26.04-{VERSION}-{arguments.commit[:12]}.qcow2'
     print('Compressing and checking the standalone image.', flush=True)
     run(['qemu-img', 'convert', '-f', 'qcow2', '-O', 'qcow2', '-c', '-S', '4k', str(disk), str(image)], timeout=5400)
     run(['qemu-img', 'check', str(image)])

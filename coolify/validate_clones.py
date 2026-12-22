@@ -61,10 +61,14 @@ assert unit('appbox-coolify.service')['Result']=='success'
 assert Path('/data/coolify/source/.env').stat().st_uid==9999
 assert Path('/data/coolify/source/.env').stat().st_mode&0o777==0o600
 states=dict(line.split(':',1) for line in subprocess.check_output(['docker','ps','--format','{{.Names}}:{{.State}}'],text=True).splitlines())
-assert all(states.get(name)=='running' for name in ('coolify','coolify-db','coolify-redis','coolify-realtime','coolify-proxy'))
-php=r'''require '/var/www/html/vendor/autoload.php';$app=require '/var/www/html/bootstrap/app.php';$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();$u=App\Models\User::findOrFail(0);$s=App\Models\InstanceSettings::findOrFail(0);$key=App\Models\PrivateKey::findOrFail(0);if(!is_string($key->private_key)||$key->private_key===''||(string)App\Models\Server::findOrFail(0)->private_key_id!=='0'){throw new RuntimeException('Missing canonical localhost SSH key');}echo json_encode(['localhost_ssh_key_sha256'=>hash('sha256',$key->private_key),'owner'=>$u->teams()->where('teams.id',0)->wherePivot('role','owner')->exists(),'registration_disabled'=>!$s->is_registration_enabled,'automatic_updates_disabled'=>!$s->is_auto_update_enabled,'name'=>$u->name]);'''
+assert all(states.get(name)=='running' for name in ('coolify','coolify-db','coolify-redis','coolify-proxy'))
+# A dedicated IPv4 address exposes every port that listens beyond loopback.
+listeners={line.split()[3] for line in subprocess.check_output(['ss','-H','-tln'],text=True).splitlines()}
+public_ports={int(address.rsplit(':',1)[1]) for address in listeners if not address.startswith(('127.','[::1]'))}
+assert public_ports=={22,80,443}, public_ports
+php=r'''require '/var/www/html/vendor/autoload.php';$app=require '/var/www/html/bootstrap/app.php';$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();$u=App\Models\User::findOrFail(0);$s=App\Models\InstanceSettings::findOrFail(0);$key=App\Models\PrivateKey::findOrFail(0);if(!is_string($key->private_key)||$key->private_key===''||(string)App\Models\Server::findOrFail(0)->private_key_id!=='0'){throw new RuntimeException('Missing canonical localhost SSH key');}echo json_encode(['localhost_ssh_key_sha256'=>hash('sha256',$key->private_key),'owner'=>$u->teams()->where('teams.id',0)->wherePivot('role','owner')->exists(),'registration_disabled'=>!$s->is_registration_enabled,'automatic_updates_enabled'=>$s->is_auto_update_enabled,'name'=>$u->name]);'''
 account=json.loads(subprocess.check_output(['docker','exec','coolify','php','-r',php],text=True))
-assert account['owner'] and account['registration_disabled'] and account['automatic_updates_disabled']
+assert account['owner'] and account['registration_disabled'] and account['automatic_updates_enabled']
 fingerprints={k:hashlib.sha256(env[k].encode()).hexdigest() for k in ('APP_ID','APP_KEY','DB_PASSWORD','REDIS_PASSWORD','PUSHER_APP_ID','PUSHER_APP_KEY','PUSHER_APP_SECRET')}
 # Coolify persists its active localhost key in PrivateKey 0; the bootstrap
 # key filename is not a reliable persisted identity after initialization.

@@ -50,12 +50,24 @@ EOF
     apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io \
         docker-buildx-plugin docker-compose-plugin
 fi
-systemctl enable --now docker.service
+# Coolify's installer sets the same log limits and address pool. Docker's own
+# pool runs out after about 30 networks, and Coolify creates one per project.
+install -d -m 0755 /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3"},
+  "default-address-pools": [{"base": "10.0.0.0/8", "size": 24}]
+}
+EOF
+systemctl enable docker.service
+systemctl restart docker.service
 docker compose version >/dev/null
 
 install -d -m 0755 /usr/local/lib/appbox-coolify
-for coolify_file in runtime.py provision.php compose.yaml proxy.yaml template_mounts.py storage.py; do
-    install -m 0644 "$coolify_source_dir/$coolify_file" "/usr/local/lib/appbox-coolify/$coolify_file"
+for coolify_file in runtime.py provision.php upstream/docker-compose.yml upstream/docker-compose.prod.yml \
+    docker-compose.custom.yml proxy.yaml template_mounts.py storage.py; do
+    install -m 0644 "$coolify_source_dir/$coolify_file" /usr/local/lib/appbox-coolify/
 done
 chmod 0755 /usr/local/lib/appbox-coolify/runtime.py
 chmod 0755 /usr/local/lib/appbox-coolify/storage.py
@@ -85,8 +97,7 @@ systemctl daemon-reload
 systemctl enable appbox-coolify.service appbox-coolify-certificates.timer appbox-coolify-storage.service
 
 # Cache public upstream images, without creating containers, databases, keys or credentials.
-for coolify_image in coollabsio/coolify:4.3.23 postgres:15-alpine redis:7-alpine \
-    coollabsio/coolify-realtime:1.0.19 traefik:v3.6; do
+for coolify_image in coollabsio/coolify:4.7.13 postgres:15-alpine redis:7-alpine traefik:v3.8; do
     docker pull --platform linux/amd64 "$coolify_image"
 done
 printf 'Coolify template preparation completed. First-boot provisioning has not run.\n'

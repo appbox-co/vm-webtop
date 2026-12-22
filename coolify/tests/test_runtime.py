@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import shlex
 import socket
 import ssl
 import subprocess
@@ -60,15 +59,18 @@ class EnvironmentTests(unittest.TestCase):
 
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
-        gateway = patch.object(runtime, 'proxy_gateway', return_value='172.20.35.1')
-        gateway.start()
-        self.addCleanup(gateway.stop)
+        # install.sh copies the package files, upstream's included, into one directory.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.package = Path(directory.name)
+        for source in (*(PACKAGE / 'upstream').iterdir(), PACKAGE / 'docker-compose.custom.yml', PACKAGE / 'proxy.yaml'):
+            shutil.copy(source, self.package)
 
-    def test_restart_preserves_generated_keys_and_user_edited_compose(self):
+    def test_retried_setup_preserves_generated_keys_and_edited_compose(self):
         # Ownership syscalls need Linux root coverage in the VM release gate.
         with tempfile.TemporaryDirectory() as directory, patch.object(runtime.os, 'chown'), patch.object(runtime.os, 'fchown'):
             data = Path(directory) / 'data'
-            runtime.prepare_state('coolify.example.test', 'admin@example.test', data=data, package=PACKAGE)
+            runtime.prepare_state('admin@example.test', data=data, package=self.package)
             environment = (data / 'source/.env').read_bytes()
             self.assertNotIn(b'BASIC_AUTH', environment)
             self.assertNotIn(b'ROOT_USER_PASSWORD', environment)
@@ -76,19 +78,19 @@ class PersistenceTests(unittest.TestCase):
             proxy = (data / 'proxy/docker-compose.yml').read_text()
             self.assertIn('--certificatesresolvers.letsencrypt.acme.email=admin@example.test', proxy)
             self.assertNotIn('__APPBOX_ACME_EMAIL__', proxy)
-            self.assertIn('--entrypoints.https.proxyprotocol.trustedips=172.20.35.1/32', proxy)
-            self.assertNotIn('__APPBOX_PROXY_GATEWAY__', proxy)
-            (data / 'source/compose.yaml').write_text('# user configuration\n')
+            for name in runtime.COMPOSE_FILES:
+                self.assertTrue((data / 'source' / name).is_file())
+            (data / 'source/docker-compose.custom.yml').write_text('# user configuration\n')
             (data / 'proxy/docker-compose.yml').write_text('# user proxy configuration\n')
-            runtime.prepare_state('different.example.test', data=data, package=PACKAGE)
+            runtime.prepare_state('other@example.test', data=data, package=self.package)
             self.assertEqual(environment, (data / 'source/.env').read_bytes())
-            self.assertEqual((data / 'source/compose.yaml').read_text(), '# user configuration\n')
+            self.assertEqual((data / 'source/docker-compose.custom.yml').read_text(), '# user configuration\n')
             self.assertEqual((data / 'proxy/docker-compose.yml').read_text(), '# user proxy configuration\n')
 
     def test_acme_email_retains_literal_dollar_characters(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(runtime.os, 'chown'), patch.object(runtime.os, 'fchown'):
             data = Path(directory) / 'data'
-            runtime.prepare_state('coolify.example.test', 'admin$tag@example.test', data=data, package=PACKAGE)
+            runtime.prepare_state('admin$tag@example.test', data=data, package=self.package)
             environment = dict(os.environ, tag='must-not-expand')
             completed = subprocess.run(['docker', 'compose', '-f', str(data / 'proxy/docker-compose.yml'),
                                         'config', '--format', 'json'], env=environment,
@@ -113,20 +115,6 @@ class PersistenceTests(unittest.TestCase):
             path.chmod(0o644)
             self.assertFalse(runtime.write_atomic(path, b'fixture'))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-
-
-class ProxyGatewayTests(unittest.TestCase):
-    def test_only_the_actual_bridge_gateway_is_trusted(self):
-        routes = [{'dst': 'default', 'gateway': '172.20.35.1', 'dev': name}
-                  for name in ('ens3', 'enp0s4')]
-        with patch.object(runtime, 'run', return_value=json.dumps(routes).encode()):
-            self.assertEqual(runtime.proxy_gateway(), '172.20.35.1')
-        for routes in ([], [{'dst':'default', 'gateway':'203.0.113.1'}],
-                       [{'dst':'default', 'gateway':'172.20.35.1'},
-                        {'dst':'default', 'gateway':'172.20.36.1'}]):
-            with self.subTest(routes=routes), patch.object(runtime, 'run', return_value=json.dumps(routes).encode()):
-                with self.assertRaises(runtime.SetupError):
-                    runtime.proxy_gateway()
 
 
 class TemplateMountTests(unittest.TestCase):
@@ -208,67 +196,48 @@ class CertificateTests(unittest.TestCase):
 
 
 class ComposeTests(unittest.TestCase):
-    def compose_config(self, file):
+    def compose_config(self, *files):
         if not shutil.which('docker'):
             raise RuntimeError('Docker Compose is required; configuration coverage cannot be skipped.')
-        environment = dict(os.environ, DB_USERNAME='fixture', DB_PASSWORD='fixture',
-                           REDIS_PASSWORD='fixture', PUSHER_APP_ID='fixture',
-                           PUSHER_APP_KEY='fixture', PUSHER_APP_SECRET='fixture')
         with tempfile.TemporaryDirectory() as directory:
-            # Only substitute the guest env-file path for the local parser.
-            fixture = Path(directory) / 'fixture.env'
-            fixture.write_text('')
-            override = Path(directory) / 'override.yaml'
-            override.write_text('services:\n  coolify:\n    env_file: !override\n      - '
-                                + str(fixture) + '\n')
-            arguments = ['docker', 'compose', '-f', str(PACKAGE / file)]
-            if file == 'compose.yaml':
-                arguments += ['-f', str(override)]
-            completed = subprocess.run(arguments + ['config', '--format', 'json', '--no-env-resolution'],
-                                       env=environment, capture_output=True, text=True, check=True)
+            directory = Path(directory)
+            environment = directory / '.env'
+            environment.write_text(''.join(f'{key}={value}\n' for key, value in runtime.new_environment().items()))
+            arguments = []
+            for file in files:
+                # The guest's absolute env-file path does not exist here.
+                copy = directory / Path(file).name
+                copy.write_text((PACKAGE / file).read_text().replace('/data/coolify/source/.env', str(environment)))
+                arguments += ['-f', str(copy)]
+            completed = subprocess.run(['docker', 'compose', '--env-file', str(environment), *arguments,
+                                        'config', '--format', 'json', '--no-env-resolution'],
+                                       capture_output=True, text=True, check=True)
         return json.loads(completed.stdout)
 
-    def test_dashboard_is_loopback_only_and_dependencies_are_private(self):
-        services = self.compose_config('compose.yaml')['services']
-        self.assertEqual(set(services), {'coolify', 'postgres', 'redis', 'soketi'})
-        self.assertEqual(services['coolify']['ports'][0]['host_ip'], '127.0.0.1')
-        self.assertEqual(len(services['coolify']['ports']), 1)
-        for service in ('postgres', 'redis', 'soketi'):
-            self.assertNotIn('ports', services[service])
+    def coolify_services(self):
+        return self.compose_config('upstream/docker-compose.yml', 'upstream/docker-compose.prod.yml',
+                                   'docker-compose.custom.yml')['services']
 
-    def test_http_success_cannot_bypass_unfinished_initialization(self):
-        health = self.compose_config('compose.yaml')['services']['coolify']['healthcheck']['test']
-        self.assertEqual(health[0], 'CMD-SHELL')
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            supervisor = root / 's6-rc'
-            supervisor.write_text('#!/bin/sh\n[ "$*" = "-a list" ] || exit 100\n'
-                                  'printf "%s\\n" "$APPBOX_FIXTURE_SERVICES"\n'
-                                  'exit "$APPBOX_FIXTURE_S6_EXIT"\n')
-            curl = root / 'curl'
-            curl.write_text('#!/bin/sh\ntouch "$APPBOX_FIXTURE_HTTP_CALLED"\n'
-                            'exit "$APPBOX_FIXTURE_HTTP_EXIT"\n')
-            for executable in (supervisor, curl):
-                executable.chmod(0o700)
-            # Change only the absolute executable location for this local fixture.
-            command = health[1].replace('/command/s6-rc', shlex.quote(str(supervisor)))
-            cases = [('nginx\nphp-fpm', 0, 0, False, False),
-                     ('nginx\nphp-fpm\ninit-script', 0, 0, True, True),
-                     ('', 4, 0, False, False),
-                     ('init-script', 0, 22, False, True)]
-            for services, supervisor_exit, http_exit, healthy, http_called in cases:
-                with self.subTest(services=services, supervisor_exit=supervisor_exit, http_exit=http_exit):
-                    marker = root / 'http-called'
-                    marker.unlink(missing_ok=True)
-                    environment = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
-                                       APPBOX_FIXTURE_SERVICES=services,
-                                       APPBOX_FIXTURE_S6_EXIT=str(supervisor_exit),
-                                       APPBOX_FIXTURE_HTTP_EXIT=str(http_exit),
-                                       APPBOX_FIXTURE_HTTP_CALLED=str(marker))
-                    result = subprocess.run(['sh', '-c', command], env=environment,
-                                            capture_output=True, timeout=5)
-                    self.assertEqual(result.returncode == 0, healthy)
-                    self.assertEqual(marker.exists(), http_called)
+    def test_only_the_loopback_dashboard_port_is_published(self):
+        services = self.coolify_services()
+        published = [(port['host_ip'], port['published']) for service in services.values()
+                     for port in service.get('ports', [])]
+        self.assertEqual(published, [('127.0.0.1', '8000')])
+
+    def test_override_keeps_upstream_images_health_checks_and_restarts(self):
+        services = self.coolify_services()
+        coolify = services['coolify']
+        self.assertEqual(coolify['image'], 'docker.io/coollabsio/coolify:' + runtime.VERSION)
+        self.assertIn('/up', ' '.join(coolify['healthcheck']['test']))
+        self.assertIn('/appbox-provision.php', [volume['target'] for volume in coolify['volumes']])
+        self.assertIn('/var/www/html/.env', [volume['target'] for volume in coolify['volumes']])
+        for name in ('coolify', 'postgres', 'redis'):
+            self.assertEqual(services[name]['healthcheck']['retries'], 60)
+            # Later boots rely on Docker starting these containers.
+            self.assertEqual(services[name]['restart'], 'always')
+
+    def test_every_version_reference_matches(self):
+        self.assertIn('coollabsio/coolify:' + runtime.VERSION, (PACKAGE / 'install.sh').read_text())
 
     def test_proxy_preserves_tcp_tls_and_avoids_http_validation(self):
         proxy = self.compose_config('proxy.yaml')['services']['traefik']
@@ -277,6 +246,8 @@ class ComposeTests(unittest.TestCase):
         self.assertFalse(any('httpchallenge' in command or 'http3' in command for command in commands))
         self.assertEqual({port['published'] for port in proxy['ports']}, {'80', '443'})
         self.assertTrue(all(port['protocol'] == 'tcp' for port in proxy['ports']))
+        # The VM's gateway differs on every host; a moved VM must still accept PROXY headers.
+        self.assertIn('--entrypoints.https.proxyprotocol.trustedips=172.20.0.0/16', commands)
 
 
 class CallbackCompletionTests(unittest.TestCase):
@@ -325,7 +296,7 @@ class BootstrapTests(unittest.TestCase):
         paths.start()
         self.addCleanup(paths.stop)
         dependencies = patch.multiple(runtime, prepare_state=DEFAULT, sync_certificates=DEFAULT,
-                                      ensure_ssh=DEFAULT, compose=DEFAULT, wait_for_health=DEFAULT,
+                                      ensure_ssh=DEFAULT, start_containers=DEFAULT,
                                       provision=DEFAULT, run=DEFAULT)
         self.dependencies = dependencies.start()
         self.addCleanup(dependencies.stop)
@@ -337,12 +308,11 @@ class BootstrapTests(unittest.TestCase):
     def test_first_boot_uses_install_hash_and_records_readiness_after_tls(self):
         runtime.bootstrap()
         payload = self.dependencies['provision'].call_args.args[0]
-        self.assertTrue(payload['initial'])
         self.assertEqual(payload['password_hash'], self.fixture_hash)
         self.assertEqual(payload['email'], 'admin@example.test')
-        self.dependencies['prepare_state'].assert_called_once_with('coolify.example.test', 'admin@example.test')
+        self.dependencies['prepare_state'].assert_called_once_with('admin@example.test')
         self.assertEqual(json.loads(self.ready.read_text()),
-                         {'domain': 'coolify.example.test', 'version': '4.3.23'})
+                         {'domain': 'coolify.example.test', 'version': runtime.VERSION})
         self.assertNotIn(self.fixture_hash, self.output.getvalue())
         probe = self.dependencies['run'].call_args.args[0]
         self.assertEqual(probe[0], 'curl')
@@ -362,19 +332,19 @@ class BootstrapTests(unittest.TestCase):
         self.dependencies['sync_certificates'].side_effect = runtime.SetupError('Certificate missing.')
         with self.assertRaises(runtime.SetupError):
             runtime.bootstrap()
-        self.dependencies['compose'].assert_not_called()
+        self.dependencies['start_containers'].assert_not_called()
         self.dependencies['provision'].assert_not_called()
         self.assertFalse(self.ready.exists())
 
-    def test_restart_does_not_resubmit_install_account_credentials(self):
-        self.ready.write_text(json.dumps({'domain': 'coolify.example.test', 'version': '4.3.23'}))
+    def test_later_boot_only_syncs_certificates(self):
+        # Coolify may have upgraded itself; its containers and account are its own now.
+        self.ready.write_text(json.dumps({'domain': 'coolify.example.test', 'version': '4.7.0'}))
         runtime.ENVIRONMENT.write_text('BASIC_AUTH=invalid\n')
         runtime.bootstrap()
-        payload = self.dependencies['provision'].call_args.args[0]
-        self.assertFalse(payload['initial'])
-        self.assertIsNone(payload['email'])
-        self.assertIsNone(payload['password_hash'])
-
+        self.dependencies['sync_certificates'].assert_called_once_with('coolify.example.test')
+        for name in ('prepare_state', 'ensure_ssh', 'start_containers', 'provision', 'run'):
+            self.dependencies[name].assert_not_called()
+        self.assertEqual(json.loads(self.ready.read_text())['version'], '4.7.0')
 
     def real_https_fixture(self, *, trusted, delayed):
         root = Path(self.directory.name) / 'https'

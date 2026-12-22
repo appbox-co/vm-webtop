@@ -2,7 +2,6 @@
 """First-boot setup for the Coolify VM image; no control-plane changes."""
 import base64
 import hashlib
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,10 +11,10 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.error
-import urllib.request
 
+VERSION = '4.7.13'
+# The files and order that Coolify's own upgrade script uses.
+COMPOSE_FILES = ('docker-compose.yml', 'docker-compose.prod.yml', 'docker-compose.custom.yml')
 PACKAGE = Path('/usr/local/lib/appbox-coolify')
 DATA = Path('/data/coolify')
 CERTIFICATES = Path('/etc/ssl/domains')
@@ -98,43 +97,23 @@ def write_atomic(path, content, *, uid=None, gid=None, mode=0o600):
     return True
 
 
-def new_environment(domain):
+def new_environment():
     return {
         'APP_ID': secrets.token_hex(16),
         'APP_NAME': 'Coolify',
-        'APP_ENV': 'production',
         'APP_KEY': 'base64:' + base64.b64encode(secrets.token_bytes(32)).decode(),
-        'APP_URL': 'https://' + domain,
-        'DB_HOST': 'postgres',
-        'DB_PORT': '5432',
-        'DB_DATABASE': 'coolify',
         'DB_USERNAME': 'coolify',
         'DB_PASSWORD': secrets.token_hex(32),
-        'REDIS_HOST': 'redis',
         'REDIS_PASSWORD': secrets.token_hex(32),
         'PUSHER_APP_ID': secrets.token_hex(32),
         'PUSHER_APP_KEY': secrets.token_hex(32),
         'PUSHER_APP_SECRET': secrets.token_hex(32),
-        'PUSHER_BACKEND_HOST': 'coolify-realtime',
-        'PUSHER_BACKEND_PORT': '6001',
-        'PUSHER_SCHEME': 'http',
         'REGISTRY_URL': 'docker.io',
-        'LATEST_IMAGE': '4.3.23',
+        'LATEST_IMAGE': VERSION,
     }
 
 
-def proxy_gateway():
-    routes = json.loads(run(['ip', '-j', '-4', 'route', 'show', 'default']))
-    gateways = {route['gateway'] for route in routes if route.get('dst') == 'default' and 'gateway' in route}
-    if len(gateways) != 1:
-        raise SetupError('One Appbox bridge gateway is required for the proxy.')
-    gateway = ipaddress.IPv4Address(gateways.pop())
-    if gateway not in ipaddress.IPv4Network('172.20.0.0/16'):
-        raise SetupError('The proxy gateway is outside the Appbox VM network.')
-    return str(gateway)
-
-
-def prepare_state(domain, email=None, *, data=DATA, package=PACKAGE):
+def prepare_state(email, *, data=DATA, package=PACKAGE):
     for relative in ('source', 'ssh/keys', 'ssh/mux', 'applications', 'databases',
                      'services', 'backups', 'images', 'proxy/dynamic', 'proxy/certs', 'sentinel'):
         directory = data / relative
@@ -147,20 +126,17 @@ def prepare_state(domain, email=None, *, data=DATA, package=PACKAGE):
         os.chmod(directory, 0o700)
     environment_file = data / 'source/.env'
     if not environment_file.exists():
-        content = ''.join(f'{key}={value}\n' for key, value in new_environment(domain).items())
+        content = ''.join(f'{key}={value}\n' for key, value in new_environment().items())
         write_atomic(environment_file, content.encode(), uid=9999)
-    for source, destination in (('compose.yaml', 'source/compose.yaml'),
+    for source, destination in (*((name, 'source/' + name) for name in COMPOSE_FILES),
                                 ('proxy.yaml', 'proxy/docker-compose.yml')):
         destination = data / destination
         if not destination.exists():
             content = (package / source).read_bytes()
             if source == 'proxy.yaml':
-                if not email:
-                    raise SetupError('An administrator email is required to create the proxy configuration.')
                 # Email was validated before reaching here. Escape Compose's dollar
                 # interpolation so addresses containing $ retain their literal value.
                 content = content.replace(b'__APPBOX_ACME_EMAIL__', email.replace('$', '$$').encode())
-                content = content.replace(b'__APPBOX_PROXY_GATEWAY__', proxy_gateway().encode())
             write_atomic(destination, content, uid=9999)
 
 
@@ -237,22 +213,13 @@ def ensure_ssh():
          '-o', 'UserKnownHostsFile=' + str(known_hosts), 'root@127.0.0.1', 'true'], timeout=15)
 
 
-def compose(*arguments):
-    return run(['docker', 'compose', '--project-name', 'coolify', '--env-file',
-                str(DATA / 'source/.env'), '-f', str(DATA / 'source/compose.yaml'), *arguments], timeout=600)
-
-
-def wait_for_health():
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5) as response:
-                if response.status == 200:
-                    return
-        except (OSError, urllib.error.URLError):
-            pass
-        time.sleep(2)
-    raise SetupError('Coolify did not become ready within ten minutes.')
+def start_containers():
+    source = DATA / 'source'
+    files = [argument for name in COMPOSE_FILES for argument in ('-f', str(source / name))]
+    # Coolify is healthy only after its migrations and seeders have finished,
+    # because the realtime server it checks starts after them.
+    run(['docker', 'compose', '--env-file', str(source / '.env'), *files,
+         'up', '-d', '--wait', '--wait-timeout', '600'], timeout=660)
 
 
 def provision(payload):
@@ -262,23 +229,22 @@ def provision(payload):
 
 def bootstrap():
     ready = DATA / 'source/.appbox-ready'
-    initial = not ready.exists()
-    if initial:
-        domain, email, password_hash = initial_account(read_environment(ENVIRONMENT))
-    else:
-        domain = valid_domain(json.loads(ready.read_text())['domain'])
-        email = password_hash = None
-    prepare_state(domain, email)
+    if ready.exists():
+        # Docker restarts Coolify's containers itself. Running Compose here
+        # could undo an upgrade that Coolify has made since the installation.
+        sync_certificates(valid_domain(json.loads(ready.read_text())['domain']))
+        return
+    domain, email, password_hash = initial_account(read_environment(ENVIRONMENT))
+    prepare_state(email)
     sync_certificates(domain)
     ensure_ssh()
     try:
         run(['docker', 'network', 'inspect', 'coolify'])
     except SetupError:
         run(['docker', 'network', 'create', '--attachable', 'coolify'])
-    compose('up', '-d', '--wait', '--wait-timeout', '600')
-    wait_for_health()
+    start_containers()
     print('Coolify initialization completed; provisioning the account and proxy.', flush=True)
-    provision({'operation': 'provision', 'initial': initial, 'domain': domain,
+    provision({'operation': 'provision', 'domain': domain,
                'email': email, 'password_hash': password_hash,
                'proxy_configuration': (DATA / 'proxy/docker-compose.yml').read_text()})
     # Verify TLS with normal trust and SNI; a self-signed fallback fails this gate.
@@ -288,7 +254,7 @@ def bootstrap():
     run(['curl', '--fail', '--silent', '--show-error', '--max-time', '10',
          '--retry', '60', '--retry-all-errors', '--retry-delay', '2', '--retry-max-time', '180',
          '--resolve', f'{domain}:443:127.0.0.1', '-o', '/dev/null', f'https://{domain}/login'], timeout=195)
-    write_atomic(ready, json.dumps({'domain': domain, 'version': '4.3.23'}).encode() + b'\n')
+    write_atomic(ready, json.dumps({'domain': domain, 'version': VERSION}).encode() + b'\n')
     print('Coolify administrator, HTTPS endpoint and proxy are ready.')
 
 

@@ -16,11 +16,12 @@ import threading
 import time
 import urllib.request
 
+from runtime import VERSION
+
 BUILDER_HOSTS = {'builder.grant.appboxes.co', 'builder.tester2.appboxes.co'}
 BASE_URL = 'https://cloud-images.ubuntu.com/releases/26.04/release/'
 BASE_NAME = 'ubuntu-26.04-server-cloudimg-amd64.img'
-IMAGES = ('coollabsio/coolify:4.3.23', 'postgres:15-alpine', 'redis:7-alpine',
-          'coollabsio/coolify-realtime:1.0.19', 'traefik:v3.6')
+IMAGES = ('coollabsio/coolify:' + VERSION, 'postgres:15-alpine', 'redis:7-alpine', 'traefik:v3.8')
 
 
 def run(arguments, *, input_data=None, timeout=3600, log=None):
@@ -130,7 +131,7 @@ def build(arguments):
                '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', 'appbox@127.0.0.1']
         run(ssh + ['sudo -n cloud-init status --wait'], timeout=1200,
             log=scratch / 'cloud-init.log')
-        print('Installing Docker and caching the five upstream images inside the guest.', flush=True)
+        print('Installing Docker and caching the upstream images inside the guest.', flush=True)
         script = f'''set -eu
 sudo -n install -d -m 0755 /opt/appbox-coolify-build
 curl --fail --silent --show-error http://10.0.2.2:{server.server_port}/source.tgz -o /tmp/coolify-source.tgz
@@ -191,7 +192,7 @@ SEAL
         qemu.wait(timeout=180)
         if qemu.returncode:
             raise RuntimeError('QEMU exited with an error; refusing image conversion.')
-        image = output / f'coolify-ubuntu-26.04-4.3.23-{arguments.commit[:12]}.qcow2'
+        image = output / f'coolify-ubuntu-26.04-{VERSION}-{arguments.commit[:12]}.qcow2'
         print('Converting the stopped disk into a standalone compressed qcow2.', flush=True)
         run(['qemu-img', 'convert', '-f', 'qcow2', '-O', 'qcow2', '-c', '-S', '4k', str(disk), str(image)], timeout=5400)
         run(['qemu-img', 'check', str(image)], timeout=600)

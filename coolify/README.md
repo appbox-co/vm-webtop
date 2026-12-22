@@ -1,10 +1,10 @@
 # Coolify VPS image
 
 This branch adds a server-only Coolify image to `vm_images`. It uses Ubuntu
-26.04 amd64 and Coolify 4.3.23. It does not run the desktop installer.
+26.04 amd64 and Coolify 4.7.13. It does not run the desktop installer.
 
-The package includes Coolify, PostgreSQL 15, Redis 7, the upstream realtime
-service and Traefik. Docker and all project workloads run inside the guest VM.
+The package includes Coolify, PostgreSQL 15, Redis 7 and Traefik.
+Coolify's own container runs its realtime and terminal servers. Docker and all project workloads run inside the guest VM.
 It uses the existing Appbox VM lifecycle, callback and domain routing.
 
 ## Prepare a template
@@ -27,9 +27,11 @@ history. Confirm `/data/coolify/source/.env` and `.appbox-ready` do not exist.
 Never seal an initialized Coolify VM: cloned encryption keys, database
 credentials and localhost SSH keys would be shared between customers.
 
-The upstream baseline is tag `v4.3.23`, commit
-`e2e2d4010bcd590084b66d6f748f3eec8e2bbee9`. The Compose configuration follows
-that release. Supporting images use upstream version tags; capture their exact
+The upstream baseline is tag `v4.7.13`, commit
+`cd400c4d1364390b203de10fed508b63a067990b`. `upstream/` holds that tag's `docker-compose.yml` and
+`docker-compose.prod.yml`, unchanged. `docker-compose.custom.yml` holds the
+Appbox settings. `VERSION` in `runtime.py` sets the release; `install.sh` names
+it too, and a test compares the two. Supporting images use upstream version tags; capture their exact
 registry digests in the image build record before a release. Source preparation
 alone does not verify those tags or publish a VM image.
 
@@ -44,7 +46,7 @@ python3 context/coolify/build.py --commit <full-commit-sha> \
 
 It verifies the official cloud image's SHA-256 checksum, boots a fresh guest,
 checks its SSH host key from its serial console, applies current Ubuntu updates,
-installs the package and records all five upstream image digests. It removes build access, SSH host
+installs the package and records the upstream image digests. It removes build access, SSH host
 keys and cloud-init identity before shutting down and converting the disk.
 The output is a standalone compressed qcow2 and `artifacts/build.json`.
 For package-only corrections, `coolify/rebuild.py` can use that checksum-verified,
@@ -87,9 +89,8 @@ password or email changes made in Coolify survive a reboot.
 First boot creates independent application secrets and a localhost SSH key.
 It starts the dashboard on VM loopback, creates the root administrator with
 the installation bcrypt hash, checks its owner role and disables registration.
-The Compose health check waits for the upstream `init-script` service, which runs
-after migrations and seeding, as well as HTTP health. The HTTP endpoint alone
-returns success before initialization finishes. The dashboard route is configured
+Coolify's health check also needs its realtime server, which starts after
+migrations and seeding, so Compose waits for a finished setup. The dashboard route is configured
 after account setup. The upstream production seeder owns proxy startup; the
 package does not issue a competing start. Strict HTTPS verification retries for
 up to 180 seconds while that queued start and the dashboard route become ready.
@@ -104,18 +105,30 @@ callback succeeds. That records `/var/lib/appbox-coolify/callback-complete`
 skips the unit on later boots. Migration and redefine boots use a network-only
 seed with no callback, so they are unaffected. Shared callback code is unchanged.
 
-Keep automatic Coolify updates disabled for this package. The upstream updater
-replaces Compose configuration, which needs separate validation against this
-package's private ports and provisioning helper. An Appbox VM image update must
-not replace a running guest's disk to upgrade Coolify; back up its state and
-use a separately validated application update procedure.
+## Upgrades
+
+Customers upgrade Coolify from its dashboard, and automatic updates are on, as
+in a standard Coolify installation. Appbox cannot upgrade an installed VM: a new
+image is for new installations, and must never replace a running guest's disk.
+
+Coolify's upgrade script downloads new copies of its two Compose files, adds
+`docker-compose.custom.yml` if there is one, and recreates the containers. The
+package uses the same files, order and project name, so an upgrade keeps the
+loopback port and the recovery helper. Do not go back to one Compose file of our
+own: the upgrade ignores it, and starting it again would undo the upgrade.
+
+After the first setup, `runtime.py bootstrap` only copies certificates. Docker
+starts the containers at boot. The package must not run Compose or change
+Coolify's settings then, because the customer may have a newer Coolify or
+database than this image.
 
 ## Domains and certificates
 
 The existing `NginxService.php` stream map forwards each assigned SNI hostname
-to the VM's port 443. The guest's Traefik terminates TLS and accepts nginx's PROXY protocol header
-from this VM's bridge gateway only. First boot resolves the gateway from the
-normal Appbox network route. Libvirt supplies
+to the VM's port 443. The guest's Traefik terminates TLS and accepts nginx's
+PROXY protocol header from the Appbox VM network, `172.20.0.0/16`. It must not
+trust a single gateway: a VM that moves to another host gets a new one, and
+every HTTPS request would then fail. Libvirt supplies
 Appbox certificate directories at `/etc/ssl/domains/<domain>/`.
 
 The package checks certificate expiry, hostname coverage and the matching
@@ -136,7 +149,10 @@ The initial administrator email is also used for ACME registration.
 HTTP/3 is disabled because the existing stream path carries TCP traffic.
 
 Dashboard HTTP, realtime and terminal services stay private to the VM's Docker
-network; the dashboard's direct port is bound to loopback. The normal Coolify
+network; the dashboard's direct port is bound to loopback. Upstream publishes
+8000, 6001 and 6002 on every address. That matters here, because a dedicated
+IPv4 address assigned to this VM exposes every port open in it. Only 22, 80 and
+443 may listen beyond loopback, before and after an upgrade. The normal Coolify
 domain routes carry WebSockets through port 443. Public database or other
 non-HTTP ports require separate Appbox mappings.
 
@@ -235,7 +251,8 @@ Required checks before publication and catalogue launch:
   and confirm its discard reaches the virtual disk.
 - Reboot and verify project data, accounts, edited settings and configuration
   persist. Confirm `cylo-callback.service` is skipped after the reboot, with no
-  callback requests. Exercise the validated application upgrade with the same data.
+  callback requests. Upgrade from inside Coolify with the same data, then reboot
+  again and check the version, the data and the open ports.
 - Run the ownership, shutdown and Docker service checks as root inside the VM.
 
 The clone disks and a checksum-verified sealed-image copy use private local
@@ -261,7 +278,8 @@ hash, boots two fresh 64 GiB scratch overlays sequentially with SSH exposed on
 loopback only, and uses a private fixture CA. Concurrent software-emulated
 guests exceeded startup limits during cache copying and container initialization;
 sequential execution retains the image and every timeout. It checks cold setup, root ownership, administrator
-role, disabled registration and automatic updates, an `fstrim` run that trims
+role, disabled registration, automatic updates, the ports that listen beyond
+loopback, an `fstrim` run that trims
 only OS filesystems, online discard on `/data`, and a subsequent reboot with
 independent secrets, preserved account state and a skipped callback. The fixture
 callback goes through the same package drop-in and completion marker. Only

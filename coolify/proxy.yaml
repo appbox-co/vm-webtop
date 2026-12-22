@@ -2,7 +2,7 @@
 name: coolify-proxy
 services:
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.8
     container_name: coolify-proxy
     restart: unless-stopped
     extra_hosts:
@@ -20,7 +20,9 @@ services:
       - --api.dashboard=false
       - --entrypoints.http.address=:80
       - --entrypoints.https.address=:443
-      - --entrypoints.https.proxyprotocol.trustedips=__APPBOX_PROXY_GATEWAY__/32
+      # Appbox's stream proxy connects from its private VM network. Trust that
+      # network, not one gateway: the gateway changes when the VM changes host.
+      - --entrypoints.https.proxyprotocol.trustedips=172.20.0.0/16
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --providers.file.directory=/traefik/dynamic/
