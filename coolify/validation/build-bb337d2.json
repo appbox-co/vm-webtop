@@ -1,0 +1,59 @@
+{
+  "accelerator": "tcg,thread=multi",
+  "archive_sha256": "4818456466983129f329fd1d205a543869851fe2d4b79ea6078a09bed9f4cf94",
+  "base_sha256": "3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0",
+  "base_url": "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img",
+  "build_method": "verified-sealed-template-rebuild",
+  "builder_hostname": "builder.grant.appboxes.co",
+  "callback_boot_graph": {
+    "corrected_boot_graph_passed": true,
+    "corrected_exit": 0,
+    "previous_cycle_reproduced": true,
+    "previous_exit": 0,
+    "previous_storage_exit": 0,
+    "previous_storage_socket_cycle_reproduced": true
+  },
+  "callback_skipped_after_completion": true,
+  "commit": "bb337d2a32fa3167632abcc95aebc24a70d6a0e1",
+  "coolify_health_requires_upstream_initialization": true,
+  "created_at": "2026-12-22T23:17:44.932931+00:00",
+  "data_trim": "online discard; /data and its bind mounts excluded from fstrim",
+  "https_readiness_retry_max_seconds": 180,
+  "image": "coolify-ubuntu-26.04-4.7.13-bb337d2a32fa.qcow2",
+  "image_bytes": 2657822720,
+  "image_sha256": "8291b1c017b9957286d408b50613e1a14ce6fcea094b95a73db45c60fe79be6b",
+  "initial_trim_requires_coolify_ready": true,
+  "next_boot_kernel": "/boot/vmlinuz-7.0.0-56-generic",
+  "normal_appbox_install_tested": false,
+  "os_packages": {
+    "cloud-init": "26.2-0ubuntu1~26.04.3",
+    "e2fsprogs": "1.47.2-3ubuntu4",
+    "linux-image-7.0.0-48-generic": "7.0.0-48.48",
+    "linux-image-7.0.0-56-generic": "7.0.0-56.56"
+  },
+  "parent_template": {
+    "commit": "913d2b47477fead93aa68d6cc11a0f7abd260c45",
+    "sha256": "7988c9ced0b95afb6e00171cd9ed408f385d91cbfeafb36d8b846929d69866e1"
+  },
+  "proxy_start_owned_by_upstream_seeder": true,
+  "storage_layout": {
+    "data_filesystem": "xfs",
+    "data_uses_remaining_disk": true,
+    "os_disk_bytes": 34359738368
+  },
+  "upstream_images": {
+    "coollabsio/coolify:4.7.13": [
+      "coollabsio/coolify@sha256:2a6d994513284cae8b5d8a07ae02f981d78fd286e096a0157a2fd38e482191f4"
+    ],
+    "postgres:15-alpine": [
+      "postgres@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1"
+    ],
+    "redis:7-alpine": [
+      "redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+    ],
+    "traefik:v3.8": [
+      "traefik@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
+    ]
+  },
+  "virtual_bytes": 34359738368
+}

@@ -1,0 +1,101 @@
+# VM metadata; registration uses catalogue/register-admin-test-r10.sql.
+# Do not run the Docker-only apps importer against this manifest.
+app:
+  display_name: Coolify VPS
+  publisher: Coollabs
+  short_description: Deploy web apps and databases from Git with Coolify, on your own Ubuntu VPS
+  description: |
+    Coolify is an open-source platform for running your own web apps, databases and services. This app gives you Coolify on its own Ubuntu 26.04 virtual machine, already installed and with your administrator account created.
+
+    ## Features
+
+    - Deploy from public or private Git repositories, including GitHub, GitLab, Gitea and Forgejo
+    - Deploy a Dockerfile, a Docker Compose file or an image from a registry
+    - Add databases such as PostgreSQL, MySQL, MariaDB, MongoDB and Redis
+    - Give each app its own HTTPS address, on your Appbox domain or a domain you own
+    - Read deployment logs and open a terminal from your browser
+    - Connect over SSH and use sudo for full root access
+
+    ## Ideal for
+
+    - Developers who want to deploy from Git without setting up a server
+    - Running several web apps and their databases from one dashboard
+    - Moving projects from a hosted platform such as Heroku or Railway to a server you control
+
+    ## Good to know
+
+    Sign in with the email and password you choose during installation. The same password works for SSH, with the username `appbox`.
+
+    To put an app on its own hostname, add the hostname to your Coolify VPS in Appbox, then set it on the app in Coolify. [Coolify web app deployment](https://www.appbox.co/docs/apps/coolify-deploying-web-apps) has the steps. Visitors reach your apps over HTTP and HTTPS. Other ports, such as a database port, are closed to the internet by default.
+
+    Coolify updates itself. To choose the time yourself, turn off **Automatic updates** in Coolify's settings and update from its dashboard. You look after the VPS and its backups. Coolify can send scheduled database backups to S3-compatible storage.
+  admin_only: true
+  categories: [16, 27, 29]
+  type: vm
+image:
+  name: coolify-ubuntu-26.04-4.7.13-bb337d2a32fa.qcow2
+  version: 4.7.13 / Ubuntu 26.04 r10
+  tag: 4.7.13-ubuntu26.04-bb337d2
+  sha256: 8291b1c017b9957286d408b50613e1a14ce6fcea094b95a73db45c60fe79be6b
+  source_commit: bb337d2a32fa3167632abcc95aebc24a70d6a0e1
+container:
+  memory: 8
+  memory_swap: 8
+  memory_reservation: 8
+  cpus: 4
+networking:
+  is_web_app: true
+  requires_domain: true
+  ssl: true
+  tcp_passthrough: true
+  multiple_domains: true
+  subdomain: coolify
+behavior:
+  app_slots: 8
+  allow_multiple: true
+  expect_callback: true
+  callback_requires_auth: true
+  can_update: false
+ports:
+  tcp:
+    range: '22'
+env:
+  - key: VIRTUAL_PORT
+    value: '80'
+    template_type: none
+custom_fields:
+  COOLIFY_ADMIN_EMAIL:
+    label: Administrator email
+    type: email
+    validate: [required, {minLength: 3}, {maxLength: 254}]
+    params: {showOnInstalled: true}
+  PASSWORD:
+    label: Administrator and SSH password
+    type: complexPassword
+    validate: [required, {minLength: 12}, {maxLength: 72}]
+    sensitive: true
+    revealable: true
+    params: {showOnInstalled: true}
+  LOGIN_USER:
+    label: SSH username
+    type: staticText
+    default_value: appbox
+    params: {showOnInstalled: true}
+  SERVER_ADDR:
+    label: SSH host
+    type: staticText
+    default_value: '%DOMAIN.DOMAIN%'
+    template_type: instance
+    params: {showOnInstalled: true}
+  SSH_PORT:
+    label: SSH port
+    type: staticText
+    default_value: '%PORTS|0.EXTERNAL%'
+    template_type: instance
+    params: {showOnInstalled: true}
+  URL:
+    label: Web UI
+    type: externalURL
+    default_value: 'https://%DOMAIN.DOMAIN%'
+    template_type: instance
+    params: {showOnInstalled: true}
